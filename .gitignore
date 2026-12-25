@@ -1,0 +1,27 @@
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# Python
+venv/
+.venv/
+__pycache__/
+*.pyc
+
+# Next.js
+node_modules/
+.next/
+
+# ML models and datasets
+*.pth
+*.joblib
+*.pt
+*.onnx
+*.faiss
+image_data/
+rag_store/
+
+# OS
+.DS_Store
+Thumbs.db
