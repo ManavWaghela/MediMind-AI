@@ -1,7 +1,8 @@
 
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { supabase } from "@/lib/supabase";
 import {
   FileText,
   Upload,
@@ -111,6 +112,8 @@ function mapSavedReport(report: SavedReport): Report {
 
 export default function ReportsPage() {
   const [reports, setReports] = useState<Report[]>([]);
+  const deletedReportIds = useRef(new Set<string>());
+  const deletingIds = useRef(new Set<string>());
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("All");
 
@@ -181,7 +184,7 @@ export default function ReportsPage() {
 
     try {
       const response = await fetch(
-        `${API_URL}/api/medical-reports`
+        `${API_URL}/api/medical-reports`, { cache: "no-store" }
       );
 
       const data = await response.json();
@@ -192,7 +195,9 @@ export default function ReportsPage() {
         );
       }
 
-      const savedReports: SavedReport[] = data.reports || [];
+      const savedReports: SavedReport[] = (data.reports || []).filter(
+        (report: SavedReport) => !deletedReportIds.current.has(report.id)
+      );
 
       setReports((previousReports) => {
         const localReports = previousReports.filter(
@@ -569,27 +574,31 @@ export default function ReportsPage() {
   // REMOVE REPORT FROM CURRENT VIEW
   // =======================================================
 
-  const deleteReport = (id: string) => {
-    if (
-      !window.confirm(
-        "Remove this report from the current view? The saved database record will remain."
-      )
-    ) {
-      return;
-    }
-
-    const report = reports.find((r) => r.id === id);
-
-    if (report?.fileUrl) {
-      URL.revokeObjectURL(report.fileUrl);
-    }
-
-    setReports((previous) =>
-      previous.filter((r) => r.id !== id)
-    );
-
-    if (selectedReport?.id === id) {
-      setSelectedReport(null);
+  const deleteReport = async (id: string) => {
+    if (deletingIds.current.has(id)) return;
+    if (!window.confirm("Permanently delete this report and its saved PDF?")) return;
+    deletingIds.current.add(id);
+    setHistoryError("");
+    try {
+      const { data: { session }, error: authError } = await supabase.auth.getSession();
+      if (authError || !session) throw new Error("Please sign in to delete reports.");
+      const response = await fetch(`${API_URL}/api/medical-reports/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${session.access_token}` },
+        cache: "no-store",
+      });
+      const data = await response.json();
+      if (!response.ok || !data.success) throw new Error(data.detail || "Could not delete report.");
+      deletedReportIds.current.add(id);
+      const report = reports.find((r) => r.id === id);
+      if (report?.fileUrl) URL.revokeObjectURL(report.fileUrl);
+      setReports((previous) => previous.filter((r) => r.id !== id));
+      setSelectedReport((previous) => previous?.id === id ? null : previous);
+      if (!data.storage_removed) setHistoryError("Report deleted, but stored PDF cleanup failed. Contact the administrator.");
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : "Could not delete report.");
+    } finally {
+      deletingIds.current.delete(id);
     }
   };
 

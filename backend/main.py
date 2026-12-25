@@ -1,5 +1,5 @@
 
-from fastapi import FastAPI, UploadFile, File, Form, HTTPException
+from fastapi import FastAPI, UploadFile, File, Form, HTTPException, Depends, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from pathlib import Path
@@ -25,6 +25,7 @@ from PIL import Image, UnidentifiedImageError
 
 from report_analysis import analyze_medical_report
 from supabase_client import supabase
+from medimind_patient_context_records import user_client
 from medimind_inference_monitor import monitor_inference
 
 from rag import (
@@ -874,6 +875,41 @@ CLINICAL TEXT:
 # =========================================================
 # MEDICAL REPORT HISTORY
 # =========================================================
+
+@app.delete("/api/medical-reports/{report_id}")
+def delete_medical_report(report_id: uuid.UUID, response: Response, client=Depends(user_client)):
+    """Delete an authorized report, then remove its stored PDF."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        found = (client.table("medical_reports")
+                 .select("id,storage_path").eq("id", str(report_id))
+                 .limit(1).execute())
+        if not found.data:
+            raise HTTPException(status_code=404, detail="Report not found or not accessible.")
+        storage_path = found.data[0].get("storage_path")
+        deleted = (client.table("medical_reports").delete()
+                   .eq("id", str(report_id)).execute())
+        if not deleted.data:
+            raise HTTPException(status_code=403, detail="Report deletion was not authorized.")
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=503, detail="Report deletion failed. Please retry.") from None
+
+    # The database and object storage are separate systems; report partial cleanup.
+    storage_removed = True
+    if storage_path:
+        try:
+            supabase.storage.from_(STORAGE_BUCKET).remove([storage_path])
+        except Exception:
+            storage_removed = False
+    return {
+        "success": True,
+        "storage_removed": storage_removed,
+        "message": "Report deleted." if storage_removed else
+                   "Report record deleted, but PDF storage cleanup failed."
+    }
+
 
 @app.get("/api/medical-reports")
 def get_medical_report_history():
